@@ -7,18 +7,85 @@ struct StatsView: View {
     let cpuHistory: [Double]
     let gpuHistory: [Double]
 
+    @ObservedObject private var layout = StatsLayout.shared
+    @State private var showEditor = false
+
+    init(stats: PCStats, cpuHistory: [Double], gpuHistory: [Double]) {
+        self.stats = stats
+        self.cpuHistory = cpuHistory
+        self.gpuHistory = gpuHistory
+    }
+
+    private enum Row: Identifiable {
+        case single(StatWidget)
+        case pair(StatWidget, StatWidget)
+
+        var id: String {
+            switch self {
+            case .single(let w): return w.rawValue
+            case .pair(let a, let b): return a.rawValue + "+" + b.rawValue
+            }
+        }
+    }
+
+    /// Widgets visibles qui ont quelque chose à afficher.
+    private var renderable: [StatWidget] {
+        layout.visibleWidgets.filter { widget in
+            switch widget {
+            case .cpu: return stats.cpu != nil
+            case .gpu: return !stats.gpus.isEmpty
+            case .memory: return stats.memory != nil
+            case .network: return true
+            case .disks: return !stats.drives.isEmpty || !stats.storage.isEmpty
+            case .fans: return !stats.fans.isEmpty
+            }
+        }
+    }
+
+    /// Mémoire et réseau côte à côte quand ils se suivent.
+    private var rows: [Row] {
+        let list = renderable
+        var result: [Row] = []
+        var i = 0
+        while i < list.count {
+            let current = list[i]
+            if i + 1 < list.count {
+                let next = list[i + 1]
+                let pair: Set<StatWidget> = [current, next]
+                if pair == [.memory, .network] {
+                    result.append(.pair(current, next))
+                    i += 2
+                    continue
+                }
+            }
+            result.append(.single(current))
+            i += 1
+        }
+        return result
+    }
+
     var body: some View {
         VStack(spacing: 14) {
-            if let cpu = stats.cpu { cpuCard(cpu) }
-            ForEach(Array(stats.gpus.enumerated()), id: \.offset) { index, gpu in
-                gpuCard(gpu, history: index == 0 ? gpuHistory : [])
+            ForEach(rows) { row in
+                switch row {
+                case .single(let widget):
+                    widgetView(widget)
+                case .pair(let a, let b):
+                    HStack(alignment: .top, spacing: 14) {
+                        widgetView(a)
+                        widgetView(b)
+                    }
+                }
             }
-            HStack(alignment: .top, spacing: 14) {
-                if let memory = stats.memory { memoryCard(memory) }
-                networkCard(stats.network)
+
+            if renderable.isEmpty {
+                Text("Tous les widgets sont masqués.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
             }
-            if !stats.drives.isEmpty || !stats.storage.isEmpty { disksCard }
-            if !stats.fans.isEmpty { fansCard }
+
             if !stats.sensorsDriver {
                 Label("Température CPU indisponible : installe le pilote PawnIO (install.bat le fait) puis redémarre le PC.",
                       systemImage: "info.circle")
@@ -26,7 +93,59 @@ struct StatsView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            Button {
+                showEditor = true
+            } label: {
+                Label("Personnaliser", systemImage: "slider.horizontal.3")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 4)
+            }
+            .glassButton()
+            .padding(.top, 4)
         }
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: layout.order)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: layout.hidden)
+        .sheet(isPresented: $showEditor) {
+            StatsLayoutEditor(layout: layout)
+        }
+    }
+
+    @ViewBuilder
+    private func widgetView(_ widget: StatWidget) -> some View {
+        Group {
+            switch widget {
+            case .cpu:
+                if let cpu = stats.cpu { cpuCard(cpu) }
+            case .gpu:
+                VStack(spacing: 14) {
+                    ForEach(Array(stats.gpus.enumerated()), id: \.offset) { index, gpu in
+                        gpuCard(gpu, history: index == 0 ? gpuHistory : [])
+                    }
+                }
+            case .memory:
+                if let memory = stats.memory { memoryCard(memory) }
+            case .network:
+                networkCard(stats.network)
+            case .disks:
+                disksCard
+            case .fans:
+                fansCard
+            }
+        }
+        .contextMenu {
+            Button {
+                layout.hide(widget)
+            } label: {
+                Label("Masquer ce widget", systemImage: "eye.slash")
+            }
+            Button {
+                showEditor = true
+            } label: {
+                Label("Personnaliser…", systemImage: "slider.horizontal.3")
+            }
+        }
+        .transition(.opacity.combined(with: .scale(scale: 0.96)))
     }
 
     // MARK: - Processeur

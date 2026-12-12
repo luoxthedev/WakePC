@@ -38,9 +38,11 @@
 - **Perfs en direct** (avec l'agent PC) :
   - CPU : charge, température, fréquence, conso, charge par cœur, historique ;
   - GPU : charge, température, point chaud, mémoire vidéo, conso, ventilateur ;
-  - RAM, débit réseau, espace disque, température des disques, ventilateurs, durée depuis l'allumage.
+  - RAM, débit réseau, espace disque, température des disques, ventilateurs, durée depuis l'allumage ;
+  - **widgets réorganisables et masquables** (bouton « Personnaliser » ou appui long sur une carte).
 - **Éteindre, redémarrer, mettre en veille** le PC, avec confirmation.
 - **Siri, Raccourcis, Spotlight et bouton Action** : « Allume mon PC avec Réveil PC », « Éteins mon PC avec Réveil PC »…
+- **Bannière « ⚠️ Mise à jour disponible »** quand une nouvelle release sort, avec le lien de téléchargement (la croix permet de masquer cette version ou de la rappeler à la prochaine ouverture).
 - Interface **Liquid Glass** sur iOS 26 (verre dépoli classique sur iOS 17-18), fond animé selon l'état, retours haptiques.
 
 ### Agent PC (Windows)

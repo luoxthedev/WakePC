@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var vm = PCViewModel()
+    @StateObject private var updates = UpdateChecker()
     @State private var showSettings = false
     @State private var pendingAction: PowerAction?
     @Environment(\.scenePhase) private var scenePhase
@@ -45,6 +46,8 @@ struct ContentView: View {
             }
             .scrollIndicators(.hidden)
         }
+        .safeAreaInset(edge: .top, spacing: 0) { UpdateBanner(checker: updates) }
+        .animation(.smooth(duration: 0.4), value: updates.available)
         .background { Backdrop(state: vm.state).ignoresSafeArea() }
         .overlay(alignment: .bottom) { toastView }
         .preferredColorScheme(.dark)
@@ -92,12 +95,16 @@ struct ContentView: View {
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
+        .task { await updates.check() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 Task {
+                    await updates.check()
                     await vm.refresh()
                     await vm.refreshStats()
                 }
+            } else if phase == .background {
+                updates.appWentToBackground()
             }
         }
         .onOpenURL { _ in
