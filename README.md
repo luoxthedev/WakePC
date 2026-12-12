@@ -275,7 +275,7 @@ cd agent
 dotnet publish WakePCAgent.csproj -c Release -o publish
 ```
 
-Pour publier une version : `git tag v3.1.0 && git push origin v3.1.0`. Les versions suivent une numérotation mineure (3.1, 3.2, 3.3…).
+Pour publier une version : `git tag v3.1.0 && git push origin v3.1.0`, ou onglet Actions › Release › Run workflow. Les versions suivent une numérotation mineure (3.1, 3.2, 3.3…).
 
 ### Structure
 

@@ -2,10 +2,19 @@ name: Release
 
 # Publie une release (app iPhone + agent PC) quand on pousse un tag vX.Y.Z :
 #   git tag v3.0.0 && git push origin v3.0.0
+#   ou : onglet Actions > Release > Run workflow (version : 3.1.0)
 on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version à publier (ex. 3.1.0)'
+        required: true
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
 
 permissions:
   contents: write
@@ -19,7 +28,7 @@ jobs:
 
       - name: Version
         id: v
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+        run: echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - name: Générer le projet Xcode
         run: |
@@ -68,7 +77,7 @@ jobs:
         shell: pwsh
         working-directory: agent
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          $version = "$env:TAG".TrimStart('v')
           dotnet publish WakePCAgent.csproj -c Release -o publish -p:Version=$version
 
       - name: Préparer le paquet
@@ -111,10 +120,11 @@ jobs:
 
           Guide complet : voir le [README](../../#readme).
           EOF
-          gh release create "${{ github.ref_name }}" \
-            dist/WakePC.ipa dist/WakePCAgent.exe dist/WakePCAgent.zip \
+          gh release create "$TAG" \
+            dist/WakePC.ipa dist/out/WakePCAgent.exe dist/WakePCAgent.zip \
             --repo "${{ github.repository }}" \
-            --title "Réveil PC ${{ github.ref_name }}" \
+            --target "${{ github.sha }}" \
+            --title "Réveil PC $TAG" \
             --notes-file notes.md \
             --generate-notes
 
@@ -142,7 +152,7 @@ jobs:
           $p = Start-Process "$dir/WakePCAgent.exe" -ArgumentList '--config', $cfg, '--no-tray', '--update-now' -PassThru
           $p.WaitForExit(120000) | Out-Null
           Get-Content "$env:ProgramData/WakePCAgent/agent.log" -Tail 10
-          $expected = "${{ github.ref_name }}".TrimStart('v')
+          $expected = "$env:TAG".TrimStart('v')
           $stats = $null
           for ($i = 0; $i -lt 30 -and -not $stats; $i++) {
             Start-Sleep -Seconds 2
