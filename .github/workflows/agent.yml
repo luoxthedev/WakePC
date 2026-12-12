@@ -1,0 +1,82 @@
+name: Build agent PC
+
+on:
+  push:
+    paths:
+      - 'agent/**'
+      - '.github/workflows/agent.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compiler l'agent
+        working-directory: agent
+        run: dotnet publish WakePCAgent.csproj -c Release -o publish -p:Version=0.0.${{ github.run_number }}
+
+      - name: Tester l'agent (démarrage + API)
+        shell: pwsh
+        run: |
+          $cfg = Join-Path $env:RUNNER_TEMP 'config.json'
+          '{ "port": 47115, "token": "TEST-TEST-TEST" }' | Set-Content $cfg
+          $p = Start-Process agent/publish/WakePCAgent.exe -ArgumentList '--config', $cfg, '--no-tray' -PassThru
+          $stats = $null
+          for ($i = 0; $i -lt 30 -and -not $stats; $i++) {
+            Start-Sleep -Seconds 2
+            try { $stats = Invoke-RestMethod http://localhost:47115/api/stats -Headers @{ Authorization = 'Bearer TEST-TEST-TEST' } -TimeoutSec 3 } catch { }
+          }
+          if (-not $stats) { Stop-Process $p -Force; throw "L'agent ne répond pas" }
+          $stats | ConvertTo-Json -Depth 5
+          if ($stats.version -ne '0.0.${{ github.run_number }}') { Stop-Process $p -Force; throw "Version inattendue : $($stats.version)" }
+          if (-not $stats.hostname -or -not $stats.memory.totalGB) { Stop-Process $p -Force; throw "Données incomplètes" }
+
+          # Sans code d'accès : doit refuser
+          try {
+            Invoke-WebRequest http://localhost:47115/api/stats -TimeoutSec 3 | Out-Null
+            Stop-Process $p -Force; throw "Accès sans code accepté !"
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 401) { Stop-Process $p -Force; throw "Réponse inattendue : $_" }
+            Write-Host "Accès sans code refusé (401) : OK"
+          }
+          # Commande invalide : doit être refusée (on ne teste pas l'extinction sur le runner !)
+          try {
+            Invoke-WebRequest "http://localhost:47115/api/power?action=format" -Method Post -Headers @{ Authorization = 'Bearer TEST-TEST-TEST' } -TimeoutSec 3 | Out-Null
+            Stop-Process $p -Force; throw "Commande invalide acceptée"
+          } catch {
+            if ($_.Exception.Response.StatusCode.value__ -ne 400) { Stop-Process $p -Force; throw "Réponse inattendue : $_" }
+            Write-Host "Commande invalide refusée (400) : OK"
+          }
+          Stop-Process $p -Force
+
+      - name: Préparer le paquet
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item agent/publish/WakePCAgent.exe, agent/install.ps1, agent/install.bat, agent/uninstall.ps1, agent/uninstall.bat out/
+
+      - name: Tester install.ps1 (Windows PowerShell 5.1, comme sur le PC)
+        shell: cmd
+        env:
+          WAKEPC_NONINTERACTIVE: '1'
+          WAKEPC_GITHUB_TOKEN: ''
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File out\install.ps1
+          if errorlevel 1 (type out\install.log & exit /b 1)
+          type out\install.log
+          powershell -NoProfile -ExecutionPolicy Bypass -File out\uninstall.ps1
+          if errorlevel 1 (type out\uninstall.log & exit /b 1)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WakePCAgent
+          path: out/

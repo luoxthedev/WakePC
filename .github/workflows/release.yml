@@ -1,0 +1,154 @@
+name: Release
+
+# Publie une release (app iPhone + agent PC) quand on pousse un tag vX.Y.Z :
+#   git tag v3.0.0 && git push origin v3.0.0
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    name: App iPhone (.ipa)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Générer le projet Xcode
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Compiler (sans signature)
+        run: |
+          xcodebuild \
+            -project WakePC.xcodeproj \
+            -target WakePC \
+            -configuration Release \
+            -sdk iphoneos \
+            SYMROOT="$PWD/build" \
+            MARKETING_VERSION="${{ steps.v.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Créer le fichier IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/WakePC.app Payload/
+          zip -qr WakePC.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipa
+          path: WakePC.ipa
+
+  agent:
+    name: Agent PC (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Compiler l'agent
+        shell: pwsh
+        working-directory: agent
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          dotnet publish WakePCAgent.csproj -c Release -o publish -p:Version=$version
+
+      - name: Préparer le paquet
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item agent/publish/WakePCAgent.exe, agent/install.ps1, agent/install.bat, agent/uninstall.ps1, agent/uninstall.bat out/
+          Compress-Archive -Path out/* -DestinationPath WakePCAgent.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent
+          path: |
+            out/WakePCAgent.exe
+            WakePCAgent.zip
+
+  release:
+    name: Publier la release
+    needs: [ios, agent]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Créer la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -la dist
+          cat > notes.md <<'EOF'
+          ## Téléchargements
+
+          | Fichier | Pour |
+          |---|---|
+          | **WakePC.ipa** | iPhone : à installer avec Sideloadly ou AltStore (non signée) |
+          | **WakePCAgent.zip** | PC Windows : décompresse puis double-clic sur `install.bat` |
+          | WakePCAgent.exe | Utilisé par la mise à jour automatique de l'agent |
+
+          Guide complet : voir le [README](../../#readme).
+          EOF
+          gh release create "${{ github.ref_name }}" \
+            dist/WakePC.ipa dist/WakePCAgent.exe dist/WakePCAgent.zip \
+            --repo "${{ github.repository }}" \
+            --title "Réveil PC ${{ github.ref_name }}" \
+            --notes-file notes.md \
+            --generate-notes
+
+  verify-update:
+    name: Vérifier la mise à jour auto de l'agent
+    needs: release
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Une vieille version 2.0.0 doit se mettre à jour seule, sans clé
+        shell: pwsh
+        working-directory: agent
+        run: |
+          dotnet publish WakePCAgent.csproj -c Release -o old -p:Version=2.0.0
+          $dir = Join-Path $env:RUNNER_TEMP 'upd'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item old/WakePCAgent.exe $dir/
+          $cfg = Join-Path $env:RUNNER_TEMP 'cfg-upd.json'
+          @{ port = 47116; token = 'TEST-TEST-TEST' } | ConvertTo-Json | Set-Content $cfg
+          $p = Start-Process "$dir/WakePCAgent.exe" -ArgumentList '--config', $cfg, '--no-tray', '--update-now' -PassThru
+          $p.WaitForExit(120000) | Out-Null
+          Get-Content "$env:ProgramData/WakePCAgent/agent.log" -Tail 10
+          $expected = "${{ github.ref_name }}".TrimStart('v')
+          $stats = $null
+          for ($i = 0; $i -lt 30 -and -not $stats; $i++) {
+            Start-Sleep -Seconds 2
+            try { $stats = Invoke-RestMethod http://localhost:47116/api/stats -Headers @{ Authorization = 'Bearer TEST-TEST-TEST' } -TimeoutSec 3 } catch { }
+          }
+          Get-Process WakePCAgent -ErrorAction SilentlyContinue | Stop-Process -Force
+          if (-not $stats) { throw "La nouvelle version ne répond pas après la mise à jour" }
+          if ($stats.version -ne $expected) { throw "Version après mise à jour : $($stats.version), attendu $expected" }
+          Write-Host "Mise à jour automatique sans clé OK : 2.0.0 -> $($stats.version)"
